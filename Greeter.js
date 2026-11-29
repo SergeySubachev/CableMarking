@@ -19,6 +19,9 @@ var Isolate;
     ];
     //вид изоляции: бумажная, пластмассовая, резиновая
     Isolate.Kind = ["paper", "paper", "paper", "plastic", "plastic", "plastic", "plastic", "plastic", "rubber"];
+    //порядок перебора: при неоднозначной марке предпочтение пластмассовой, затем резиновой изоляции
+    Isolate.Order = [3, 4, 5, 6, 7, 8, 0, 1, 2];
+    Isolate.Rank = function (i) { return { plastic: 0, rubber: 1, paper: 2 }[Isolate.Kind[i]]; };
 })(Isolate || (Isolate = {}));
 var Cover;
 (function (Cover) {
@@ -136,9 +139,10 @@ var Greeter = /** @class */ (function () {
         if (s.endsWith("-П")) { extras.flat = true; s = s.substring(0, s.length - 2); }
         if (s.endsWith("Э")) { extras.screen = true; s = s.substring(0, s.length - 1); }
         if (s.endsWith("з")) { extras.filler = true; s = s.substring(0, s.length - 1); }
-        if (s.startsWith("АК")) { extras.control = true; s = "А" + s.substring(2); }
-        else if (s.startsWith("К")) { extras.control = true; s = s.substring(1); }
         extras.rest = s;
+        //контрольный кабель: К в начале или после А (АКВВГ); проверяется, только если марка не разбирается как силовая (ААКл - алюминиевая оболочка и броня К)
+        if (s.startsWith("АК")) extras.controlRest = "А" + s.substring(2);
+        else if (s.startsWith("К")) extras.controlRest = s.substring(1);
         return extras;
     };
 
@@ -147,7 +151,8 @@ var Greeter = /** @class */ (function () {
         var norm = function (x) { return caseSensitive ? x : x.toUpperCase(); };
         var target = norm(rest);
         for (var iThread = 0; iThread < Thread.Marks.length; iThread++) {
-            for (var iIsolate = 0; iIsolate < Isolate.Marks.length; iIsolate++) {
+            for (var k = 0; k < Isolate.Order.length; k++) {
+                var iIsolate = Isolate.Order[k];
                 var allowedCovers = Cover.Allowed[Isolate.Kind[iIsolate]];
                 for (var iCover = 0; iCover < Cover.Marks.length; iCover++) {
                     var sCover = Cover.Marks[iCover];
@@ -198,10 +203,23 @@ var Greeter = /** @class */ (function () {
         var extras = this.parseExtras(this.UserMarkInputElement.value);
         var c = null;
         if (extras) {
-            //у современных марок без брони буква Г иногда опускается (ПвВ, АПвВнг-LS)
-            var variants = [extras.rest, extras.rest + "Г"];
-            for (var i = 0; i < variants.length && !c; i++)
-                c = this.findConstruction(variants[i], true, extras.control) || this.findConstruction(variants[i], false, extras.control);
+            var tries = [{ rest: extras.rest, control: false }];
+            if (extras.controlRest !== undefined)
+                tries.push({ rest: extras.controlRest, control: true });
+            for (var t = 0; t < tries.length && !c; t++) {
+                //у современных марок без брони буква Г иногда опускается (ПвВ, АПвВнг-LS);
+                //из вариантов «как есть» и «+Г» берем тот, где изоляция пластмассовая или резиновая, при равенстве - «как есть»
+                var variants = [tries[t].rest, tries[t].rest + "Г"];
+                for (var cs = 0; cs < 2 && !c; cs++) {
+                    for (var i = 0; i < variants.length; i++) {
+                        var found = this.findConstruction(variants[i], cs == 0, tries[t].control);
+                        if (found && (!c || Isolate.Rank(found.iIsolate) < Isolate.Rank(c.iIsolate)))
+                            c = found;
+                    }
+                }
+                if (c)
+                    extras.control = tries[t].control;
+            }
         }
         if (!c) {
             add("Не удалось расшифровать маркировку");
